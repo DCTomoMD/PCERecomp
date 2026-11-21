@@ -111,7 +111,7 @@ if(PYTHON_EXE)
         set(PCE_CD_TEST_ARGS --cue "${PCE_TEST_CUE}")
     endif()
     add_test(NAME cd_image COMMAND ${PYTHON_EXE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/cd/run_cd_test.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/reference_trace/build/Release/gg_cdinfo.exe"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/reference_trace/build/Release/gg_cdinfo${CMAKE_EXECUTABLE_SUFFIX}"
         $<TARGET_FILE:cd_info> "${CMAKE_BINARY_DIR}/cd_output" ${PCE_CD_TEST_ARGS})
     set_tests_properties(cd_image PROPERTIES SKIP_RETURN_CODE 77 LABELS console)
     # Tools without any game: pce_trace with a synthetic ROM (trace, frames, --hashes) and each tool's --help.

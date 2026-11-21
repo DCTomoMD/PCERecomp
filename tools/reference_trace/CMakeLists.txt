@@ -2,7 +2,7 @@
 # and writes a trace in the same format as our runtime (see tools/trace/README.md).
 #
 # CMake project SEPARATE from the main one: Geargrafx code is never linked into our runtime.
-# Build: .\tools\reference_trace\build.ps1
+# Build: .\tools\reference_trace\build.ps1 (Windows) or tools/reference_trace/build.sh (macOS, Linux)
 cmake_minimum_required(VERSION 3.24)
 project(gg_trace C CXX)
 
@@ -53,6 +53,10 @@ target_compile_definitions(gg_core PUBLIC
     EMULATOR_BUILD="pce_recomp-ref" Z7_ST ZSTD_DISABLE_ASM _CRT_SECURE_NO_WARNINGS NOMINMAX)
 if(MSVC)
     target_compile_options(gg_core PUBLIC /W0 /utf-8 /EHsc)
+else()
+    # No FMA contraction (Clang and GCC contract by default, MSVC does not): without it the sound comes out
+    # slightly different from the MSVC build, and the sound comparisons against our runtime fail.
+    target_compile_options(gg_core PUBLIC -ffp-contract=off)
 endif()
 
 add_executable(gg_trace gg_trace.cpp)
