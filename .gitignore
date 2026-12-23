@@ -10,6 +10,9 @@ syscard*
 # Cloned external references (see docs/hardware/INDEX.md to restore)
 reference/
 
+# Save states: they hold RAM and VRAM contents that come from the game and the BIOS
+*.state
+
 # Build
 build/
 out/

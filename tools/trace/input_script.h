@@ -53,6 +53,12 @@ void input_script_record_event(InputScript *s, const char *name, long frames_don
 /* Replay: 1 (and the event in *out) for each event <name> recorded up to <frames_done> not yet returned, in
  * frame order; 0 when there are no more. */
 int input_script_event(InputScript *s, const char *name, long frames_done, InputEvent *out);
+/* Replay from another point (a save state): the changes and the events go on as after <frames_done> frames. Returns the
+ * buttons in effect there (current if the script has not changed them by then). Every event counts as not yet returned,
+ * those up to <frames_done> too: whoever replays decides what to do with them, and then input_script_skip_events drops
+ * the rest. */
+uint8_t input_script_seek(InputScript *s, long frames_done, uint8_t current);
+void input_script_skip_events(InputScript *s, long frames_done);
 /* Writes the script (header: optional "# ..." comments, or NULL). Returns 0 on success. */
 int input_script_save(const InputScript *s, const char *path, const char *header);
 void input_script_free(InputScript *s);

@@ -42,6 +42,12 @@ typedef struct TraceExt {
     /* --frame: after the last frame, before saving the final image. Nonzero = failed (the image is saved
      * anyway and the program exits with 1). */
     int (*done)(TraceRun *r, long frames, const char *ppm_path);
+    /* --state-load, --state-rewind: the console (and r->ref) now holds the state it had after <frame> frames, buttons
+     * and what input() did up to there included. The script's events up to <frame> can be asked for again: those that
+     * changed the console must not be repeated; those that change a setting kept outside the state (e.g.
+     * Pce.game_patch) must be applied, from the setting's initial value. The ones not asked for are dropped. NULL =
+     * nothing to do. What the extension follows from frame to frame is not told otherwise. */
+    void (*state)(TraceRun *r, long frame);
 } TraceExt;
 
 /* Runs pce_trace with the extension (NULL = generic only). Returns the program's exit code. */

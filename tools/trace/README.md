@@ -88,6 +88,18 @@ byte (fast); the line-by-line comparison only runs to describe a difference.
 - Instruction timings to check a routine: the `k_cycles` table in `runtime/cpu/huc6280_exec.h` (branch
   taken +2) and the listing from `tools\recomp\recomp.py disasm <bios> <address> <n> --mpr FF,F8,00,00,00,00,00,00`.
 
+## Save states
+
+With `--frame`, `--state-save N FILE` writes the whole console after frame N (`runtime/pce/state.h`) and `--state-load N FILE`
+starts from it, as after frame N of the `--input` script: `<frames>` is still the number of the last frame, and the lines
+of `--hashes` keep the session's frame numbers, so they compare directly with those of a run from the reset.
+`--state-rewind N M` goes back from M to N once in the same run. `--state-hashes FILE` writes, per frame, the CRC of each
+section of the state (the first one that differs says which part of the console it is) and what was in progress (PC, SCSI
+phase, ADPCM, pixels already drawn, C BIOS times); `--state-hashes-in N M` limits it to some frames, because it costs more
+than running them. With `--lockstep`, both consoles take the state. A game project's extension is told through
+`TraceExt.state`; its other options do not know that the console jumped. A `.state` holds data from the game and the BIOS: never
+commit one.
+
 ## Studying the image and the state (without opening many images)
 `pce_trace --frame` also accepts (full list: `pce_trace --help`): `--every N DIR` (one frame every N;
 `--every-from FROM`: only from frame FROM on), `--dump-state FILE` (VRAM, colors, VDC registers, RAM and CD RAM at

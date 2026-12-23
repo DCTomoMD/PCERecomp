@@ -161,6 +161,20 @@ int input_script_event(InputScript *s, const char *name, long frames_done, Input
     return 0;
 }
 
+uint8_t input_script_seek(InputScript *s, long frames_done, uint8_t current)
+{
+    s->next = 0;
+    for (int k = 0; k < s->ev_count; k++)
+        s->ev[k].taken = 0;
+    return input_script_update(s, frames_done, current);
+}
+
+void input_script_skip_events(InputScript *s, long frames_done)
+{
+    for (int k = 0; k < s->ev_count && s->ev[k].frame <= frames_done; k++)
+        s->ev[k].taken = 1;
+}
+
 int input_script_save(const InputScript *s, const char *path, const char *header)
 {
     FILE *f = u8_fopen(path, "w");

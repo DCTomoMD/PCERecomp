@@ -2,6 +2,8 @@
 
   - pce_trace with a synthetic ROM built here (a loop that counts in X and writes to RAM): trace of 1000
     instructions in the gg_trace format, 3 frames with --hashes and the image, and the same sums in a 2nd run;
+  - save states (--state-save, --state-load, --state-rewind): the frames after the state are the same, in another run and
+    going back in the same one; a damaged state, another ROM's and a frame that was not run are refused;
   - --help of each tool (programs and scripts): exits with 0 and shows the usage.
 
 Usage: python run_tools_test.py <pce_trace.exe> <bios_check.exe> <cd_info.exe> <work dir>
@@ -80,6 +82,49 @@ def main():
         check(len(h) == 3 and h[2].startswith("3 "), f"--hashes: 3 lines ({h[-1:]})")
         sums.append(h)
     check(len(sums) == 2 and sums[0] == sums[1], "--frame: both runs equal")
+
+    def lines_of(path):
+        with open(path) as f:
+            return f.read().splitlines()
+
+    def frames(name, options, media=rom):
+        h, s = (os.path.join(work, f"state_{name}.{x}") for x in ("h", "s"))
+        r = run([trace_exe, "--frame", "--hashes", h, "--state-hashes", s] + options +
+                [media, "40", os.path.join(work, "state.ppm")])
+        return r, lines_of(h) if r.returncode == 0 else [], lines_of(s) if r.returncode == 0 else []
+
+    state = os.path.join(work, "synthetic.state")
+    script = os.path.join(work, "script.txt")
+    with open(script, "w") as f:
+        f.write("5 I\n12 LEFT\n25 -\n")
+    keys = ["--input", script]
+    r, h, s = frames("straight", keys + ["--state-save", "10", state])
+    check(r.returncode == 0 and len(h) == len(s) == 40 and len(set(s)) == 40, f"--state-save (exit code {r.returncode})")
+    r, h2, s2 = frames("load", keys + ["--state-load", "10", state])
+    check(bool(h2) and h2 == h[10:] and s2 == s[10:], f"--state-load: frames 11-40 the same (exit code {r.returncode})")
+    r, h2, s2 = frames("rewind", keys + ["--state-rewind", "10", "30"])
+    check(bool(h2) and h2 == h[:30] + h[10:] and s2 == s[:30] + s[10:],
+          f"--state-rewind: frames 11-30 twice, the same (exit code {r.returncode})")
+    r, h2, s2 = frames("range", keys + ["--state-hashes-in", "3", "4", "--state-hashes-in", "9", "9"])
+    check(s2 == s[2:4] + s[8:9], f"--state-hashes-in: only those frames (exit code {r.returncode})")
+    with open(state, "rb") as f:
+        data = bytearray(f.read())
+    data[len(data) // 2] ^= 1
+    damaged = os.path.join(work, "damaged.state")
+    with open(damaged, "wb") as f:
+        f.write(data)
+    r, _, _ = frames("damaged", ["--state-load", "10", damaged])
+    check(r.returncode == 1 and "state: refused" in r.stdout, f"--state-load: damaged, refused ({r.stdout.strip()[-80:]})")
+    other = os.path.join(work, "other.pce")
+    with open(rom, "rb") as f:
+        code = bytearray(f.read())
+    code[0x1000] ^= 1
+    with open(other, "wb") as f:
+        f.write(code)
+    r, _, _ = frames("other", ["--state-load", "10", state], other)
+    check(r.returncode == 1 and "another ROM" in r.stdout, f"--state-load: another ROM, refused ({r.stdout.strip()[-80:]})")
+    r, _, _ = frames("late", ["--state-save", "41", state])
+    check(r.returncode == 1 and "not run" in r.stdout, "--state-save: past the last frame, fails")
 
     for exe in (trace_exe, bios_check, cd_info):
         r = run([exe, "--help"])

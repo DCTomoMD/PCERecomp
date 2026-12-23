@@ -22,6 +22,7 @@
 #include "pce/lockstep.h"
 #include "pce/mix.h"
 #include "pce/pce.h"
+#include "pce/state.h"
 #ifdef PCE_RECOMP
 #include "cpu/huc6280_recomp.h" /* build with the game's recompiled code (the game project builds it this way) */
 #endif
@@ -73,6 +74,15 @@ static const char TRACE_HELP[] =
     "                         BXR and the map line (16 bits each; FFFF = line outside the VDC)\n"
     "  --dump-state <file>    at the end: VRAM (64 KB), SAT (512 B), VCE colors (1 KB), VDC registers (40 B),\n"
     "                         RAM (8 KB) and, with CD, the CD RAM (64 KB); words in 16-bit little-endian\n"
+    "  --state-save N FILE    save state (runtime/pce/state.h) of the console after frame N, its buttons for the next frame\n"
+    "                         included; can be repeated\n"
+    "  --state-load N FILE    starts from this state, as after frame N of the --input script: runs frames N+1 to <frames>\n"
+    "  --state-rewind N M     after frame M, once, goes back to the state the console had after frame N and runs N+1..M\n"
+    "                         again (their lines come twice in --hashes and --state-hashes); can be repeated\n"
+    "  --state-hashes <file>  one line per frame with the CRC of each section of the console's state and what was in\n"
+    "                         progress: PC, SCSI phase, ADPCM playing, pixels of the next image drawn, C BIOS times\n"
+    "  --state-hashes-in N M  (with --state-hashes) only in frames N..M (it takes longer than running the frame); can be\n"
+    "                         repeated\n"
     "  --bios-profile <file>  profile of the BIOS routines used (runtime/pce/bios_profile.h)\n"
     "  --log-calls E060,E0D8  lists (on stderr) each call to these BIOS entries, with A, X, Y and\n"
     "                         $20F8-$20FF; BANK:ADDRESS (e.g. 81:61F2) = game routine in that bank\n"
@@ -110,6 +120,22 @@ static long g_watch_vram = -1; /* --watch-vram: watched VRAM word */
 static long g_watch_ram = -1;  /* --watch-ram: watched RAM byte (0-1FFF = $2000-$3FFF) */
 static long g_watch_vce_from = -1, g_watch_vce_to = -1; /* --watch-vce FROM TO: who writes to the VCE colors */
 static FILE *g_state_log;      /* --state-log: RAM, sprites and scroll of each line, frame by frame */
+
+/* --state-save, --state-load, --state-rewind, --state-hashes */
+#define STATE_MAX 64
+typedef struct {
+    long from, to;    /* save: from = after which frame; rewind: back to from after to */
+    const char *path; /* save */
+    uint8_t *data;    /* rewind: the state */
+    size_t size;
+    int done;
+} StatePoint;
+static StatePoint g_state_saves[STATE_MAX], g_state_rewinds[STATE_MAX];
+static int g_state_save_count, g_state_rewind_count;
+static long g_state_ranges[STATE_MAX * 2][2]; /* --state-hashes-in */
+static int g_state_range_count;
+static long g_state_load_frame;
+static const char *g_state_load_path, *g_state_hashes_path;
 
 /* --bat-writers FILE: who writes to the background map (BAT) and to the sprite table in VRAM, per frame. The call
  * stack is followed through the stack pointer: JSR/BSR push the called routine, an interrupt pushes "IRQ", and
@@ -288,11 +314,16 @@ static void log_calls_hook(Pce *pce, int after)
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
 {
+    /* 4 bits at a time: --hashes goes through every pixel of every frame */
+    static const uint32_t table[16] = {
+        0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
+        0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C,
+    };
     crc = ~crc;
     for (size_t i = 0; i < n; i++) {
         crc ^= p[i];
-        for (int k = 0; k < 8; k++)
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+        crc = (crc >> 4) ^ table[crc & 15];
+        crc = (crc >> 4) ^ table[crc & 15];
     }
     return ~crc;
 }
@@ -335,6 +366,175 @@ int trace_save_ppm_argb(const uint32_t *px, int w, int h, const char *path)
     return 0;
 }
 
+/* ---- Save states ---- */
+
+static int state_write(Pce *pce, const StatePoint *p)
+{
+    uint8_t *data;
+    size_t size;
+    PceStateResult r = pce_state_save(pce, &data, &size);
+    if (r != PCE_STATE_OK) {
+        printf("state: could not save after frame %ld: %s\n", p->from, pce_state_message(r));
+        return 1;
+    }
+    FILE *f = u8_fopen(p->path, "wb");
+    int ok = f && fwrite(data, 1, size, f) == size;
+    if (f && fclose(f) != 0)
+        ok = 0;
+    free(data);
+    if (!ok) {
+        printf("state: could not write %s\n", p->path);
+        return 1;
+    }
+    printf("state: saved after frame %ld (%lu bytes)\n", p->from, (unsigned long)size);
+    return 0;
+}
+
+/* Puts the state in the console (and in the lockstep reference) and the script and the extension after <frame> frames */
+static int state_enter(Pce *pce, const uint8_t *data, size_t size, long frame)
+{
+    PceStateResult r = pce_state_load(pce, data, size, 0);
+    if (r == PCE_STATE_OK && g_lockstep_on)
+        r = pce_state_load(&g_ref, data, size, 0);
+    if (r != PCE_STATE_OK) {
+        printf("state: refused: %s\n", pce_state_message(r));
+        return 1;
+    }
+    memset(&g_line_log, 0, sizeof(g_line_log)); /* it belongs to the frames before */
+    pce->pad_buttons = input_script_seek(&g_input, frame, pce->pad_buttons);
+    if (g_ext && g_ext->state)
+        g_ext->state(&g_run, frame);
+    input_script_skip_events(&g_input, frame);
+    return 0;
+}
+
+static int state_read(Pce *pce, const char *path, long frame)
+{
+    FILE *f = u8_fopen(path, "rb");
+    if (!f) {
+        printf("state: could not read %s\n", path);
+        return 1;
+    }
+    size_t size = 0, room = 1u << 20;
+    uint8_t *data = (uint8_t *)malloc(room);
+    while (data) {
+        size_t n = fread(data + size, 1, room - size, f);
+        size += n;
+        if (size < room)
+            break;
+        uint8_t *more = (uint8_t *)realloc(data, room *= 2);
+        if (!more)
+            free(data);
+        data = more;
+    }
+    int bad = !data || ferror(f);
+    fclose(f);
+    if (bad)
+        printf("state: could not read %s\n", path);
+    else
+        bad = state_enter(pce, data, size, frame);
+    free(data);
+    if (!bad)
+        printf("state: loaded, going on from frame %ld\n", frame);
+    return bad;
+}
+
+/* --state-hashes: the state's sections already carry their CRC32 (state.h) */
+static int state_hash_line(FILE *f, const Pce *pce, long frame)
+{
+    uint8_t *data;
+    size_t size;
+    PceStateResult r = pce_state_save(pce, &data, &size);
+    if (r != PCE_STATE_OK) {
+        printf("state: could not save after frame %ld: %s\n", frame, pce_state_message(r));
+        return 1;
+    }
+    fprintf(f, "%ld", frame);
+    for (size_t pos = 20; pos < size;) {
+        const uint8_t *p = data + pos;
+        size_t length = p[4] | (size_t)p[5] << 8 | (size_t)p[6] << 16 | (size_t)p[7] << 24;
+        const uint8_t *c = p + 8 + length;
+        int name = 4; /* without the spaces that fill the name */
+        while (name > 1 && p[name - 1] == ' ')
+            name--;
+        fprintf(f, " %.*s=%02X%02X%02X%02X", name, (const char *)p, c[3], c[2], c[1], c[0]);
+        pos += 12 + length;
+    }
+    free(data);
+    fprintf(f, " | pc=%02X:%04X drawn=%d", pce->cpu.mpr[pce->cpu.pc >> 13], pce->cpu.pc, pce->vce.pixel_index);
+    if (pce->cd)
+        fprintf(f, " scsi=%d adpcm=%d", (int)pce->cd->scsi.phase, pce->cd->adpcm.playing);
+    if (pce->hle)
+        fprintf(f, " hle=%d,%d,%d,%d,%d", pce->hle->cycles, pce->hle->ram_free, pce->hle->bram_t, pce->hle->psg_t,
+                pce->hle->font_fa);
+    fputc('\n', f);
+    return 0;
+}
+
+static int state_hash_wanted(long frame)
+{
+    for (int k = 0; k < g_state_range_count; k++)
+        if (frame >= g_state_ranges[k][0] && frame <= g_state_ranges[k][1])
+            return 1;
+    return g_state_range_count == 0;
+}
+
+/* End of frame <frame>, with the buttons and events of the next one already applied. *frame changes when it goes back.
+ * Nonzero = failed. */
+static int state_frame_end(Pce *pce, FILE *hashes, long *frame)
+{
+    if (hashes && state_hash_wanted(*frame) && state_hash_line(hashes, pce, *frame) != 0)
+        return 1;
+    for (int k = 0; k < g_state_save_count; k++)
+        if (g_state_saves[k].from == *frame && !g_state_saves[k].done) {
+            g_state_saves[k].done = 1;
+            if (state_write(pce, &g_state_saves[k]) != 0)
+                return 1;
+        }
+    for (int k = 0; k < g_state_rewind_count; k++) {
+        StatePoint *p = &g_state_rewinds[k];
+        if (p->from == *frame && !p->data) {
+            PceStateResult r = pce_state_save(pce, &p->data, &p->size);
+            if (r != PCE_STATE_OK) {
+                printf("state: could not save after frame %ld: %s\n", *frame, pce_state_message(r));
+                return 1;
+            }
+        }
+    }
+    for (int k = 0; k < g_state_rewind_count; k++) {
+        StatePoint *p = &g_state_rewinds[k];
+        if (p->to != *frame || p->done || !p->data)
+            continue;
+        p->done = 1;
+        if (state_enter(pce, p->data, p->size, p->from) != 0)
+            return 1;
+        printf("state: went back from frame %ld to %ld\n", p->to, p->from);
+        *frame = p->from;
+        break;
+    }
+    return 0;
+}
+
+/* Every state asked for was saved and every rewind made (a frame number past the end would check nothing) */
+static int state_all_done(void)
+{
+    int missing = 0;
+    for (int k = 0; k < g_state_save_count; k++)
+        if (!g_state_saves[k].done) {
+            printf("state: frame %ld was not run: %s not written\n", g_state_saves[k].from, g_state_saves[k].path);
+            missing = 1;
+        }
+    for (int k = 0; k < g_state_rewind_count; k++) {
+        if (!g_state_rewinds[k].done) {
+            printf("state: did not go back from frame %ld to %ld\n", g_state_rewinds[k].to, g_state_rewinds[k].from);
+            missing = 1;
+        }
+        free(g_state_rewinds[k].data);
+        g_state_rewinds[k].data = NULL;
+    }
+    return !missing;
+}
+
 /* Runs <frames> frames and saves the last one as PPM (RGB). */
 static int dump_frame(Pce *pce, long frames, const char *path)
 {
@@ -342,7 +542,14 @@ static int dump_frame(Pce *pce, long frames, const char *path)
         g_ext->input(&g_run, 0);
     FILE *audio = g_audio_path ? fopen(g_audio_path, "wb") : NULL;
     FILE *hashes = g_hashes_path ? fopen(g_hashes_path, "w") : NULL;
-    for (long i = 0; i < frames; i++) {
+    FILE *state_hashes = NULL;
+    if (g_state_hashes_path && !(state_hashes = u8_fopen(g_state_hashes_path, "w"))) {
+        printf("could not create %s\n", g_state_hashes_path);
+        return 1;
+    }
+    if (g_state_load_path && state_read(pce, g_state_load_path, g_state_load_frame) != 0)
+        return 1;
+    for (long i = g_state_load_path ? g_state_load_frame : 0; i < frames; i++) {
         if (g_batw) {
             pce->frame_ready = 0;
             for (long k = 0; k < 10000000 && !pce->frame_ready; k++)
@@ -523,7 +730,15 @@ static int dump_frame(Pce *pce, long frames, const char *path)
         pce->pad_buttons = input_script_update(&g_input, i + 1, pce->pad_buttons);
         if (g_ext && g_ext->input)
             g_ext->input(&g_run, i + 1);
+        long at = i + 1;
+        if (state_frame_end(pce, state_hashes, &at) != 0)
+            return 1;
+        i = at - 1; /* --state-rewind goes back */
     }
+    if (state_hashes)
+        fclose(state_hashes);
+    if (!state_all_done())
+        return 1;
     if (audio)
         fclose(audio);
     if (hashes)
@@ -723,6 +938,39 @@ int pce_trace_main(int argc, char **argv, const TraceExt *ext)
             }
         } else if (strcmp(argv[i], "--dump-state") == 0 && i + 1 < argc)
             dump_state_path = argv[++i];
+        else if (strcmp(argv[i], "--state-save") == 0 && i + 2 < argc) {
+            if (g_state_save_count == STATE_MAX) {
+                printf("--state-save: at most %d\n", STATE_MAX);
+                return 1;
+            }
+            StatePoint *p = &g_state_saves[g_state_save_count++];
+            p->from = strtol(argv[++i], NULL, 10);
+            p->path = argv[++i];
+        } else if (strcmp(argv[i], "--state-load") == 0 && i + 2 < argc) {
+            g_state_load_frame = strtol(argv[++i], NULL, 10);
+            g_state_load_path = argv[++i];
+        } else if (strcmp(argv[i], "--state-rewind") == 0 && i + 2 < argc) {
+            if (g_state_rewind_count == STATE_MAX) {
+                printf("--state-rewind: at most %d\n", STATE_MAX);
+                return 1;
+            }
+            StatePoint *p = &g_state_rewinds[g_state_rewind_count++];
+            p->from = strtol(argv[++i], NULL, 10);
+            p->to = strtol(argv[++i], NULL, 10);
+            if (p->from < 1 || p->to <= p->from) {
+                printf("--state-rewind: N M with 1 <= N < M\n");
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--state-hashes") == 0 && i + 1 < argc)
+            g_state_hashes_path = argv[++i];
+        else if (strcmp(argv[i], "--state-hashes-in") == 0 && i + 2 < argc) {
+            if (g_state_range_count == STATE_MAX * 2) {
+                printf("--state-hashes-in: at most %d\n", STATE_MAX * 2);
+                return 1;
+            }
+            g_state_ranges[g_state_range_count][0] = strtol(argv[++i], NULL, 10);
+            g_state_ranges[g_state_range_count++][1] = strtol(argv[++i], NULL, 10);
+        }
         else if (strcmp(argv[i], "--bios-profile") == 0 && i + 1 < argc)
             bios_profile_path = argv[++i];
         else if (strcmp(argv[i], "--log-calls") == 0 && i + 1 < argc) {
@@ -762,6 +1010,20 @@ int pce_trace_main(int argc, char **argv, const TraceExt *ext)
         return 2;
     }
     long count = strtol(pos[1], NULL, 10);
+    int moves = g_state_load_path || g_state_rewind_count; /* the console jumps to another point */
+    if ((moves || g_state_save_count || g_state_hashes_path) && !frame_mode) {
+        printf("the --state- options work together with --frame\n");
+        return 2;
+    }
+    if (moves && (g_coverage_path || bios_profile_path || g_batw)) {
+        /* they follow the RAM contents and the call stack since the reset */
+        printf("--state-load and --state-rewind do not work with --coverage, --bios-profile or --bat-writers\n");
+        return 2;
+    }
+    if (g_state_load_path && (g_state_load_frame < 1 || g_state_load_frame >= count)) {
+        printf("--state-load: the frame must be from 1 to <frames> - 1\n");
+        return 2;
+    }
     if (input_path && input_script_load(&g_input, input_path) != 0) {
         printf("could not read the input script %s\n", input_path);
         return 1;
