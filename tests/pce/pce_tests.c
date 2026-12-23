@@ -525,9 +525,39 @@ static void test_input_script(void)
     remove(path);
 }
 
+/* A comment longer than the reading buffer: what comes after its first 255 characters is neither buttons nor an event,
+ * wherever the line is cut (a long list of marks once became a button change on a late frame) */
+static void test_input_script_long_line(void)
+{
+    const char *path = "pce_tests_long_line.txt";
+    for (int pad = 0; pad < 8; pad++) {
+        FILE *f = fopen(path, "w");
+        CHECK(f != NULL, "could not create %s", path);
+        if (!f)
+            return;
+        fprintf(f, "# marks:%.*s", pad, "        ");
+        for (int k = 0; k < 200; k++)
+            fprintf(f, " %d", 10000 + k * 37);
+        fprintf(f, "\n# notes:%.*s", pad, "        ");
+        for (int k = 0; k < 60; k++)
+            fputs(" 9000 RUN # x 5 1", f);
+        fputs("\n0 -\n# menu 40 3\n100 RUN\n120 -", f); /* and no newline at the end of the file */
+        fclose(f);
+        InputScript s;
+        CHECK(input_script_load(&s, path) == 0, "long line, pad %d: did not load", pad);
+        CHECK(s.count == 3 && s.ev_count == 1, "long line, pad %d: %d buttons and %d events (expected 3 and 1)", pad,
+              s.count, s.ev_count);
+        CHECK(input_script_update(&s, 99, 0) == 0 && input_script_update(&s, 100, 0) == 0x08 &&
+              input_script_update(&s, 120, 0x08) == 0, "long line, pad %d: wrong buttons", pad);
+        input_script_free(&s);
+    }
+    remove(path);
+}
+
 int main(void)
 {
     test_input_script();
+    test_input_script_long_line();
     test_psg_filter();
     test_rom_mirroring();
     test_ram_and_unmapped();

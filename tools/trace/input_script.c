@@ -102,8 +102,13 @@ int input_script_load(InputScript *s, const char *path)
     if (!f)
         return -1;
     char line[256];
-    int r = 0;
+    int r = 0, line_start = 1;
     while (r == 0 && fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        int starts = line_start;
+        line_start = len > 0 && line[len - 1] == '\n'; /* a longer line (a comment) goes on in the next piece */
+        if (!starts)
+            continue;
         char *p = line;
         while (*p == ' ' || *p == '\t')
             p++;

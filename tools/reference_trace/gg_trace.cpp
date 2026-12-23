@@ -61,8 +61,14 @@ static bool load_input(const char* path, std::vector<InputEvent>& events)
     if (!f)
         return false;
     char line[256];
+    bool line_start = true;
     while (std::fgets(line, sizeof(line), f))
     {
+        size_t len = std::strlen(line);
+        bool starts = line_start;
+        line_start = len > 0 && line[len - 1] == '\n'; // a longer line (a comment) goes on in the next piece
+        if (!starts)
+            continue;
         char* p = line;
         while (*p == ' ' || *p == '\t')
             p++;
