@@ -33,6 +33,7 @@ add_library(pce_core STATIC
     runtime/pce/coverage.c
     runtime/pce/lockstep.c
     runtime/pce/bios_profile.c
+    runtime/pce/state.c
     runtime/bios/hle.c
     runtime/bios/routines.c
     runtime/bios/hle_ex.c
@@ -99,10 +100,18 @@ add_executable(pce_tests tests/pce/pce_tests.c)
 target_link_libraries(pce_tests PRIVATE pce_core pce_input)
 add_test(NAME pce_memory_io COMMAND pce_tests)
 
+# Save states (runtime/pce/state.h), with a synthetic ROM and disc
+add_executable(state_tests tests/pce/state_tests.c)
+target_link_libraries(state_tests PRIVATE pce_core)
+add_test(NAME pce_state COMMAND state_tests "${CMAKE_CURRENT_BINARY_DIR}")
+
 if(PYTHON_EXE)
     # Recompiler (Python): ROM reader, opcode table, disassembler, C generator, disc map.
     add_test(NAME recomp_python COMMAND ${PYTHON_EXE} -m unittest discover
         -s "${CMAKE_CURRENT_SOURCE_DIR}/tools/recomp/tests" -v)
+    # Save states: no field of the console forgotten
+    add_test(NAME pce_state_fields COMMAND ${PYTHON_EXE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/pce/check_state_fields.py")
+    set_tests_properties(pce_state_fields PROPERTIES LABELS quick)
     # CD image (CUE/BIN): track summary and contents match what Geargrafx reads, on synthetic images
     # (INDEX 00 and PREGAP pauses, several tracks per file, MODE1/2048) and, if the game project provides a disc
     # (PCE_TEST_CUE), on it too.
@@ -120,7 +129,7 @@ if(PYTHON_EXE)
         $<TARGET_FILE:pce_trace> $<TARGET_FILE:bios_check> $<TARGET_FILE:cd_info> "${CMAKE_BINARY_DIR}/tools_test")
     set_tests_properties(tools PROPERTIES LABELS quick)
 endif()
-set_tests_properties(cpu_huc6280 pce_memory_io PROPERTIES LABELS quick)
+set_tests_properties(cpu_huc6280 pce_memory_io pce_state PROPERTIES LABELS quick)
 if(TEST recomp_python)
     set_tests_properties(recomp_python PROPERTIES LABELS quick)
 endif()

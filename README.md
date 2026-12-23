@@ -17,7 +17,7 @@ and uses PCERecomp as a library and a set of tools. It is used by
 | Part | Where | What it does |
 |---|---|---|
 | CPU | `runtime/cpu/` | HuC6280 interpreter (all 256 opcodes, including TAM/TMA, ST0-2, block transfers, CSL/CSH) and the support code for recompiled functions (`huc6280_recomp.h`) |
-| Console | `runtime/pce/` | Banked memory map (MPR), VDC (background, sprites, interrupts, DMA), VCE (palette), timer, joypad, PSG sound, sound mixing, lockstep checker, coverage recorder, BIOS profiler |
+| Console | `runtime/pce/` | Banked memory map (MPR), VDC (background, sprites, interrupts, DMA), VCE (palette), timer, joypad, PSG sound, sound mixing, lockstep checker, coverage recorder, BIOS profiler, save states (`state.h`) |
 | CD-ROM² | `runtime/cd/` | BIN/CUE reader, CD controller (SCSI commands with seek timing, interrupts), CD audio (play, pause, fade), ADPCM, and tracking of the disc origin of every RAM byte |
 | System Card in C | `runtime/bios/` | The System Card BIOS routines a game calls, rewritten in C (CD, ADPCM, save RAM, sound driver, math, font, interrupts, boot), plus a synthetic BIOS image with vectors and tables only, so games can run **without a BIOS file** |
 | Recompiler | `tools/recomp/` | Python: disassembler, control-flow analysis, disc maps, C generator |
@@ -109,7 +109,7 @@ trace tools are described in [tools/trace/README.md](tools/trace/README.md).
 ```
 runtime/
   cpu/              HuC6280 interpreter and recompiled-code support
-  pce/              memory map, VDC, VCE, PSG, mixing, lockstep, coverage
+  pce/              memory map, VDC, VCE, PSG, mixing, lockstep, coverage, save states
   cd/               CUE/BIN, CD controller, SCSI, CD audio, ADPCM, RAM origin tracking
   bios/             System Card routines in C, synthetic BIOS, boot
   util/             UTF-8 file paths
